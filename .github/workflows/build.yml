@@ -1,38 +1,120 @@
 name: APK Derle
-
 on:
   push:
   workflow_dispatch:
-
-concurrency:
-  group: apk-derle
-  cancel-in-progress: true
 
 jobs:
   build:
     name: APK Derleme
     runs-on: ubuntu-latest
     steps:
-      - name: Kodları al
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      - name: Java 17 kur
-        uses: actions/setup-java@v5
+      - name: Dosyaları tara ve yerleştir
+        run: |
+          cat > /tmp/duzenle.py <<'EOF'
+          import os, re, sys
+
+          def yaz(yol, metin):
+              yol = os.path.join('proje', yol)
+              os.makedirs(os.path.dirname(yol), exist_ok=True)
+              open(yol, 'w', encoding='utf-8').write(metin.strip() + '\n')
+
+          dosyalar = []
+          for kok, klasorler, adlar in os.walk('.'):
+              klasorler[:] = [k for k in klasorler if k not in ('.git', 'proje')]
+              dosyalar += [os.path.join(kok, a) for a in adlar if not a.endswith(('.yml', '.yaml'))]
+          dosyalar.sort(key=lambda d: (not d.endswith('.java'), d))
+
+          parcalar = []
+          for d in dosyalar:
+              print('Bulunan dosya:', d)
+              metin = open(d, encoding='utf-8-sig', errors='ignore').read().replace('\r', '')
+              bloklar = re.findall(r'(?ms)^```\w*\n(.*?)^```', metin)
+              parcalar += [(d, p) for p in (bloklar or [metin])]
+
+          eksik = False
+          for sinif in ('Net', 'MainActivity'):
+              for d, p in parcalar:
+                  if re.search(r'(?m)^package com\.sinir\.agi;', p) and re.search(r'(?m)^public class %s\b' % sinif, p):
+                      yaz('app/src/main/java/com/sinir/agi/%s.java' % sinif, p)
+                      print(sinif, 'kodu alındı:', d)
+                      break
+              else:
+                  print('::error::%s.java kodu depoda yok. TUM_KODLAR.md dosyasını depoya yükleyin.' % sinif)
+                  eksik = True
+          if eksik:
+              sys.exit(1)
+
+          yaz('settings.gradle', '''
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = 'sinir-agi'
+          include ':app'
+          ''')
+          yaz('build.gradle', '''
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          ''')
+          yaz('app/build.gradle', '''
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.sinir.agi'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.sinir.agi'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+                  encoding 'UTF-8'
+              }
+          }
+          ''')
+          yaz('app/src/main/AndroidManifest.xml', '''
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Sinir Ağı"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          ''')
+          EOF
+          python3 /tmp/duzenle.py
+
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Gradle kur
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
       - name: APK derle
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle -p proje assembleDebug --no-daemon
 
-      - name: APK yükle
-        uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v6
         with:
           name: sinir-agi-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: proje/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
